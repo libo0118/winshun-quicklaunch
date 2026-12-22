@@ -53,12 +53,14 @@ ApplicationWindow {
     onActiveChanged: {
         if (!active) {
             ctrlHeld = false
+            endItemDrag()
+            endCatDrag()
             hideHoverTip(null)
             clearHoveredItem("")
             controller.handleWindowDeactivated()
         }
     }
-    onVisibleChanged: if (!visible) { hideHoverTip(null); clearHoveredItem("") }
+    onVisibleChanged: if (!visible) { endItemDrag(); endCatDrag(); hideHoverTip(null); clearHoveredItem("") }
     onDraggingItemIdChanged: if (draggingItemId.length > 0) { hideHoverTip(null); clearHoveredItem("") }
     onWidthChanged: if (visible) controller.onWindowResized(width, height)
     onHeightChanged: if (visible) controller.onWindowResized(width, height)
@@ -67,6 +69,19 @@ ApplicationWindow {
             close.accepted = false
             controller.hidePopup()
         }
+    }
+
+    function endItemDrag() {
+        dragProxy.Drag.active = false
+        root.draggingItemId = ""
+        root.draggingItemName = ""
+        root.itemDropTargetActive = false
+    }
+
+    function endCatDrag() {
+        catDragProxy.Drag.active = false
+        root.draggingCategoryId = ""
+        root.draggingCategoryName = ""
     }
 
     function formatTipText(raw) {
@@ -958,11 +973,26 @@ ApplicationWindow {
                                         catDelegateWrap.catDropSide = ""
                                         if (isAll) return
                                         if (root.draggingCategoryId.length > 0 && root.draggingCategoryId !== categoryId) {
-                                            controller.moveCategoryBefore(root.draggingCategoryId, categoryId, side === "bottom")
+                                            const srcCatId = root.draggingCategoryId
+                                            const targetCatId = categoryId
+                                            const after = (side === "bottom")
+                                            root.endCatDrag()
+                                            Qt.callLater(function() {
+                                                controller.moveCategoryBefore(srcCatId, targetCatId, after)
+                                            })
                                         } else if (drop.hasUrls) {
-                                            controller.addDroppedUrls(drop.urls, categoryId)
+                                            const urls = drop.urls
+                                            const targetCatId = categoryId
+                                            Qt.callLater(function() {
+                                                controller.addDroppedUrls(urls, targetCatId)
+                                            })
                                         } else if (root.draggingItemId.length > 0) {
-                                            controller.moveItemToCategory(root.draggingItemId, categoryId)
+                                            const srcItemId = root.draggingItemId
+                                            const targetCatId = categoryId
+                                            root.endItemDrag()
+                                            Qt.callLater(function() {
+                                                controller.moveItemToCategory(srcItemId, targetCatId)
+                                            })
                                         }
                                     }
                                 }
@@ -988,12 +1018,14 @@ ApplicationWindow {
                                     onPositionChanged: (mouse) => {
                                         if (isAll || !(pressedButtons & Qt.LeftButton)) return
                                         if (!draggingNow && Math.hypot(mouse.x - pressX, mouse.y - pressY) > 8) {
+                                            const pt = mapToItem(keyRoot, mouse.x, mouse.y)
+                                            catDragProxy.x = pt.x - catDragProxy.width / 2
+                                            catDragProxy.y = pt.y - catDragProxy.height / 2
                                             draggingNow = true
                                             root.draggingCategoryId = categoryId
                                             root.draggingCategoryName = name
                                             catDragProxy.Drag.active = true
-                                        }
-                                        if (draggingNow) {
+                                        } else if (draggingNow) {
                                             const pt = mapToItem(keyRoot, mouse.x, mouse.y)
                                             catDragProxy.x = pt.x - catDragProxy.width / 2
                                             catDragProxy.y = pt.y - catDragProxy.height / 2
@@ -1002,13 +1034,20 @@ ApplicationWindow {
                                     onReleased: {
                                         if (draggingNow) {
                                             catDragProxy.Drag.drop()
-                                            catDragProxy.Drag.active = false
-                                            root.draggingCategoryId = ""
-                                            root.draggingCategoryName = ""
+                                            root.endCatDrag()
                                             draggingNow = false
                                         }
                                     }
-                                    Component.onDestruction: root.hideHoverTip(catMouse)
+                                    onCanceled: {
+                                        if (draggingNow) {
+                                            root.endCatDrag()
+                                            draggingNow = false
+                                        }
+                                    }
+                                    Component.onDestruction: {
+                                        root.hideHoverTip(catMouse)
+                                        if (draggingNow) root.endCatDrag()
+                                    }
 
                                     onClicked: (mouse) => {
                                         if (draggingNow) return
@@ -1294,10 +1333,14 @@ ApplicationWindow {
                             }
                             onDropped: (drop) => {
                                 if (!root.itemDropTargetActive && root.draggingItemId.length > 0) {
-                                    root.pendingSelectItemId = root.draggingItemId
-                                    if (!controller.moveItemToEdge(root.draggingItemId, false)) {
-                                        root.pendingSelectItemId = ""
-                                    }
+                                    const srcId = root.draggingItemId
+                                    root.endItemDrag()
+                                    Qt.callLater(function() {
+                                        root.pendingSelectItemId = srcId
+                                        if (!controller.moveItemToEdge(srcId, false)) {
+                                            root.pendingSelectItemId = ""
+                                        }
+                                    })
                                 }
                             }
                         }
@@ -1340,12 +1383,19 @@ ApplicationWindow {
                                 onDropped: (drop) => {
                                     const side = gridCardWrap.dropSide
                                     gridCardWrap.dropSide = ""
-                                    root.itemDropTargetActive = false
                                     if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
-                                        root.pendingSelectItemId = root.draggingItemId
-                                        if (!controller.moveItemBefore(root.draggingItemId, itemId, side === "right")) {
-                                            root.pendingSelectItemId = ""
-                                        }
+                                        const srcId = root.draggingItemId
+                                        const targetId = itemId
+                                        const after = (side === "right")
+                                        root.endItemDrag()
+                                        Qt.callLater(function() {
+                                            root.pendingSelectItemId = srcId
+                                            if (!controller.moveItemBefore(srcId, targetId, after)) {
+                                                root.pendingSelectItemId = ""
+                                            }
+                                        })
+                                    } else {
+                                        root.itemDropTargetActive = false
                                     }
                                 }
                             }
@@ -1493,7 +1543,10 @@ ApplicationWindow {
 
                                 onEntered: if (root.draggingItemId === "") root.setHoveredItem(itemId, name + " · " + target + (remark.length > 0 ? " (" + remark + ")" : ""))
                                 onExited: root.clearHoveredItem(itemId)
-                                Component.onDestruction: root.clearHoveredItem(itemId)
+                                Component.onDestruction: {
+                                    root.clearHoveredItem(itemId)
+                                    if (draggingNow) root.endItemDrag()
+                                }
 
                                 onPressed: (mouse) => {
                                     root.clearHoveredItem(itemId)
@@ -1505,12 +1558,14 @@ ApplicationWindow {
                                 onPositionChanged: (mouse) => {
                                     if (!(pressedButtons & Qt.LeftButton)) return
                                     if (!draggingNow && Math.hypot(mouse.x - pressX, mouse.y - pressY) > 10) {
+                                        const pt = mapToItem(keyRoot, mouse.x, mouse.y)
+                                        dragProxy.x = pt.x - dragProxy.width / 2
+                                        dragProxy.y = pt.y - dragProxy.height / 2
                                         draggingNow = true
                                         root.draggingItemId = itemId
                                         root.draggingItemName = name
                                         dragProxy.Drag.active = true
-                                    }
-                                    if (draggingNow) {
+                                    } else if (draggingNow) {
                                         const pt = mapToItem(keyRoot, mouse.x, mouse.y)
                                         dragProxy.x = pt.x - dragProxy.width / 2
                                         dragProxy.y = pt.y - dragProxy.height / 2
@@ -1519,9 +1574,13 @@ ApplicationWindow {
                                 onReleased: {
                                     if (draggingNow) {
                                         dragProxy.Drag.drop()
-                                        dragProxy.Drag.active = false
-                                        root.draggingItemId = ""
-                                        root.draggingItemName = ""
+                                        root.endItemDrag()
+                                        draggingNow = false
+                                    }
+                                }
+                                onCanceled: {
+                                    if (draggingNow) {
+                                        root.endItemDrag()
                                         draggingNow = false
                                     }
                                 }
@@ -1570,10 +1629,14 @@ ApplicationWindow {
                             }
                             onDropped: (drop) => {
                                 if (!root.itemDropTargetActive && root.draggingItemId.length > 0) {
-                                    root.pendingSelectItemId = root.draggingItemId
-                                    if (!controller.moveItemToEdge(root.draggingItemId, false)) {
-                                        root.pendingSelectItemId = ""
-                                    }
+                                    const srcId = root.draggingItemId
+                                    root.endItemDrag()
+                                    Qt.callLater(function() {
+                                        root.pendingSelectItemId = srcId
+                                        if (!controller.moveItemToEdge(srcId, false)) {
+                                            root.pendingSelectItemId = ""
+                                        }
+                                    })
                                 }
                             }
                         }
@@ -1616,12 +1679,19 @@ ApplicationWindow {
                                 onDropped: (drop) => {
                                     const side = listRowWrap.dropSide
                                     listRowWrap.dropSide = ""
-                                    root.itemDropTargetActive = false
                                     if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
-                                        root.pendingSelectItemId = root.draggingItemId
-                                        if (!controller.moveItemBefore(root.draggingItemId, itemId, side === "bottom")) {
-                                            root.pendingSelectItemId = ""
-                                        }
+                                        const srcId = root.draggingItemId
+                                        const targetId = itemId
+                                        const after = (side === "bottom")
+                                        root.endItemDrag()
+                                        Qt.callLater(function() {
+                                            root.pendingSelectItemId = srcId
+                                            if (!controller.moveItemBefore(srcId, targetId, after)) {
+                                                root.pendingSelectItemId = ""
+                                            }
+                                        })
+                                    } else {
+                                        root.itemDropTargetActive = false
                                     }
                                 }
                             }
@@ -1774,7 +1844,10 @@ ApplicationWindow {
 
                                 onEntered: if (root.draggingItemId === "") root.setHoveredItem(itemId, name + " · " + target + (remark.length > 0 ? " (" + remark + ")" : ""))
                                 onExited: root.clearHoveredItem(itemId)
-                                Component.onDestruction: root.clearHoveredItem(itemId)
+                                Component.onDestruction: {
+                                    root.clearHoveredItem(itemId)
+                                    if (draggingNow) root.endItemDrag()
+                                }
 
                                 onPressed: (mouse) => {
                                     root.clearHoveredItem(itemId)
@@ -1786,12 +1859,14 @@ ApplicationWindow {
                                 onPositionChanged: (mouse) => {
                                     if (!(pressedButtons & Qt.LeftButton)) return
                                     if (!draggingNow && Math.hypot(mouse.x - pressX, mouse.y - pressY) > 10) {
+                                        const pt = mapToItem(keyRoot, mouse.x, mouse.y)
+                                        dragProxy.x = pt.x - dragProxy.width / 2
+                                        dragProxy.y = pt.y - dragProxy.height / 2
                                         draggingNow = true
                                         root.draggingItemId = itemId
                                         root.draggingItemName = name
                                         dragProxy.Drag.active = true
-                                    }
-                                    if (draggingNow) {
+                                    } else if (draggingNow) {
                                         const pt = mapToItem(keyRoot, mouse.x, mouse.y)
                                         dragProxy.x = pt.x - dragProxy.width / 2
                                         dragProxy.y = pt.y - dragProxy.height / 2
@@ -1800,9 +1875,13 @@ ApplicationWindow {
                                 onReleased: {
                                     if (draggingNow) {
                                         dragProxy.Drag.drop()
-                                        dragProxy.Drag.active = false
-                                        root.draggingItemId = ""
-                                        root.draggingItemName = ""
+                                        root.endItemDrag()
+                                        draggingNow = false
+                                    }
+                                }
+                                onCanceled: {
+                                    if (draggingNow) {
+                                        root.endItemDrag()
                                         draggingNow = false
                                     }
                                 }
