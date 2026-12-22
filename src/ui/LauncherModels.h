@@ -77,6 +77,7 @@ public:
     void setMatches(const QList<SearchMatch>& matches);
     std::optional<LaunchItem> itemAt(int row) const;
 
+    Q_INVOKABLE int indexOfId(const QString& id) const;
     Q_INVOKABLE QString idAt(int row) const;
     Q_INVOKABLE QVariantMap get(int row) const;
 

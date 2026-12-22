@@ -1,11 +1,13 @@
 #include "LauncherStore.h"
 
+#include <QCollator>
 #include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QMutexLocker>
 #include <QSaveFile>
 #include <QUuid>
@@ -407,6 +409,44 @@ bool LauncherStore::moveCategoryOrder(const QString& id, int delta) {
     return true;
 }
 
+bool LauncherStore::moveCategoryBefore(const QString& id, const QString& targetId, bool insertAfter) {
+    if (id.trimmed().isEmpty() || targetId.trimmed().isEmpty() || id == targetId) {
+        return false;
+    }
+    {
+        QMutexLocker locker(&m_mutex);
+        sortDatabase(m_db);
+        qsizetype srcIdx = -1;
+        qsizetype dstIdx = -1;
+        for (qsizetype i = 0; i < m_db.categories.size(); ++i) {
+            if (m_db.categories[i].id == id) {
+                srcIdx = i;
+            }
+            if (m_db.categories[i].id == targetId) {
+                dstIdx = i;
+            }
+        }
+        if (srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx) {
+            return false;
+        }
+        qsizetype insertPos = dstIdx + (insertAfter ? 1 : 0);
+        if (srcIdx < insertPos) {
+            --insertPos;
+        }
+        insertPos = std::clamp<qsizetype>(insertPos, 0, m_db.categories.size() - 1);
+        if (insertPos == srcIdx) {
+            return false;
+        }
+        m_db.categories.move(srcIdx, insertPos);
+        for (int i = 0; i < m_db.categories.size(); ++i) {
+            m_db.categories[i].order = i;
+        }
+        saveLocked();
+    }
+    emit changed();
+    return true;
+}
+
 void LauncherStore::setActiveCategory(const QString& categoryId) {
     bool modified = false;
     {
@@ -575,18 +615,19 @@ bool LauncherStore::moveItemToCategory(const QString& itemId, const QString& tar
     return moved;
 }
 
-bool LauncherStore::moveItemOrder(const QString& itemId, int delta) {
-    if (delta == 0) {
-        return false;
-    }
+template <typename TargetResolver>
+bool LauncherStore::reorderScopedItem(
+    const QString& itemId,
+    const QString& scopeCategoryId,
+    TargetResolver&& resolveTarget) {
     {
         QMutexLocker locker(&m_mutex);
         sortDatabase(m_db);
         bool found = false;
-        QString catId;
+        QString itemCatId;
         for (const auto& it : m_db.items) {
             if (it.id == itemId) {
-                catId = it.categoryId;
+                itemCatId = it.categoryId;
                 found = true;
                 break;
             }
@@ -595,44 +636,164 @@ bool LauncherStore::moveItemOrder(const QString& itemId, int delta) {
             return false;
         }
 
+        const bool allScope = (scopeCategoryId == QLatin1String("__all__"));
+        const QString filterCat = scopeCategoryId.isEmpty() ? itemCatId : scopeCategoryId;
+
         QList<qsizetype> catIndices;
         qsizetype pos = -1;
         for (qsizetype i = 0; i < m_db.items.size(); ++i) {
-            if (m_db.items[i].categoryId == catId) {
+            if (allScope || m_db.items[i].categoryId == filterCat) {
                 if (m_db.items[i].id == itemId) {
                     pos = catIndices.size();
                 }
                 catIndices.append(i);
             }
         }
+        if (pos < 0 || catIndices.size() <= 1) {
+            return false;
+        }
         const qsizetype targetPos = std::clamp<qsizetype>(
-            pos + delta, 0, catIndices.size() - 1);
-        if (pos < 0 || targetPos == pos) {
+            resolveTarget(pos, catIndices.size()), 0, catIndices.size() - 1);
+        if (targetPos == pos) {
             return false;
         }
 
+        for (int i = 0; i < m_db.items.size(); ++i) {
+            m_db.items[i].order = i;
+        }
         QList<int> orders;
         orders.reserve(catIndices.size());
-        bool needReindex = false;
         for (qsizetype k = 0; k < catIndices.size(); ++k) {
-            const int ord = m_db.items[catIndices[k]].order;
-            if (!orders.isEmpty() && ord <= orders.last()) {
-                needReindex = true;
-            }
-            orders.append(ord);
-        }
-        if (needReindex) {
-            for (int i = 0; i < m_db.items.size(); ++i) {
-                m_db.items[i].order = i;
-            }
-            for (qsizetype k = 0; k < catIndices.size(); ++k) {
-                orders[k] = m_db.items[catIndices[k]].order;
-            }
+            orders.append(m_db.items[catIndices[k]].order);
         }
 
         catIndices.move(pos, targetPos);
         for (qsizetype k = 0; k < catIndices.size(); ++k) {
             m_db.items[catIndices[k]].order = orders[k];
+        }
+        sortDatabase(m_db);
+        saveLocked();
+    }
+    emit changed();
+    return true;
+}
+
+bool LauncherStore::moveItemOrder(const QString& itemId, int delta, const QString& scopeCategoryId) {
+    if (delta == 0) {
+        return false;
+    }
+    return reorderScopedItem(itemId, scopeCategoryId, [delta](qsizetype pos, qsizetype count) {
+        return std::clamp<qsizetype>(pos + delta, 0, count - 1);
+    });
+}
+
+bool LauncherStore::moveItemBefore(const QString& itemId, const QString& targetItemId, bool insertAfter) {
+    if (itemId.trimmed().isEmpty() || targetItemId.trimmed().isEmpty() || itemId == targetItemId) {
+        return false;
+    }
+    {
+        QMutexLocker locker(&m_mutex);
+        sortDatabase(m_db);
+        qsizetype srcIdx = -1;
+        qsizetype dstIdx = -1;
+        for (qsizetype i = 0; i < m_db.items.size(); ++i) {
+            if (m_db.items[i].id == itemId) {
+                srcIdx = i;
+            }
+            if (m_db.items[i].id == targetItemId) {
+                dstIdx = i;
+            }
+        }
+        if (srcIdx < 0 || dstIdx < 0 || srcIdx == dstIdx) {
+            return false;
+        }
+        qsizetype insertPos = dstIdx + (insertAfter ? 1 : 0);
+        if (srcIdx < insertPos) {
+            --insertPos;
+        }
+        insertPos = std::clamp<qsizetype>(insertPos, 0, m_db.items.size() - 1);
+        if (insertPos == srcIdx) {
+            return false;
+        }
+        m_db.items.move(srcIdx, insertPos);
+        for (int i = 0; i < m_db.items.size(); ++i) {
+            m_db.items[i].order = i;
+        }
+        saveLocked();
+    }
+    emit changed();
+    return true;
+}
+
+bool LauncherStore::moveItemToEdge(const QString& itemId, bool toFront, const QString& scopeCategoryId) {
+    return reorderScopedItem(itemId, scopeCategoryId, [toFront](qsizetype, qsizetype count) {
+        return toFront ? 0 : (count - 1);
+    });
+}
+
+bool LauncherStore::sortItems(const QString& scopeCategoryId, const QString& sortBy) {
+    const QString mode = sortBy.trimmed().toLower();
+    if (mode != QLatin1String("name") && mode != QLatin1String("usage")) {
+        return false;
+    }
+    bool modified = false;
+    {
+        QMutexLocker locker(&m_mutex);
+        sortDatabase(m_db);
+        const bool allScope = scopeCategoryId.isEmpty() || scopeCategoryId == QLatin1String("__all__");
+
+        for (int i = 0; i < m_db.items.size(); ++i) {
+            m_db.items[i].order = i;
+        }
+
+        QList<qsizetype> scopeIndices;
+        QList<int> orderSlots;
+        QList<LaunchItem> scopedItems;
+        for (qsizetype i = 0; i < m_db.items.size(); ++i) {
+            if (allScope || m_db.items[i].categoryId == scopeCategoryId) {
+                scopeIndices.append(i);
+                orderSlots.append(m_db.items[i].order);
+                scopedItems.append(m_db.items[i]);
+            }
+        }
+        if (scopedItems.size() <= 1) {
+            return false;
+        }
+
+        if (mode == QLatin1String("usage")) {
+            std::stable_sort(scopedItems.begin(), scopedItems.end(),
+                             [](const LaunchItem& a, const LaunchItem& b) {
+                                 if (a.runCount != b.runCount) {
+                                     return a.runCount > b.runCount;
+                                 }
+                                 if (a.lastRunUnix != b.lastRunUnix) {
+                                     return a.lastRunUnix > b.lastRunUnix;
+                                 }
+                                 return a.order < b.order;
+                             });
+        } else {
+            QCollator collator(QLocale(QLocale::Chinese, QLocale::China));
+            collator.setNumericMode(true);
+            collator.setCaseSensitivity(Qt::CaseInsensitive);
+            std::stable_sort(scopedItems.begin(), scopedItems.end(),
+                             [&](const LaunchItem& a, const LaunchItem& b) {
+                                 const int cmp = collator.compare(a.name, b.name);
+                                 if (cmp != 0) {
+                                     return cmp < 0;
+                                 }
+                                 return a.order < b.order;
+                             });
+        }
+
+        for (qsizetype k = 0; k < scopeIndices.size(); ++k) {
+            if (m_db.items[scopeIndices[k]].id != scopedItems[k].id) {
+                modified = true;
+            }
+            scopedItems[k].order = orderSlots[k];
+            m_db.items[scopeIndices[k]] = std::move(scopedItems[k]);
+        }
+        if (!modified) {
+            return false;
         }
         sortDatabase(m_db);
         saveLocked();

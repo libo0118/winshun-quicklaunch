@@ -197,6 +197,16 @@ std::optional<LaunchItem> LaunchItemModel::itemAt(int row) const
     return m_matches.at(row).item;
 }
 
+int LaunchItemModel::indexOfId(const QString& id) const
+{
+    for (int i = 0; i < m_matches.size(); ++i) {
+        if (m_matches.at(i).item.id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 QString LaunchItemModel::idAt(int row) const
 {
     return (row >= 0 && row < m_matches.size()) ? m_matches.at(row).item.id : QString();

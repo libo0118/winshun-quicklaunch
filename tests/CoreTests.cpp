@@ -93,6 +93,54 @@ void testLauncherStore()
 
         QL_CHECK(store.moveItemOrder(uniqueItem.id.isEmpty()
             ? store.snapshot().items.last().id : uniqueItem.id, -1));
+        {
+            // Verify moveItemBefore, moveItemToEdge, sortItems, and moveCategoryBefore
+            ql::LaunchItem extra1;
+            extra1.categoryId = devCat.id;
+            extra1.name = QStringLiteral("AlphaTool");
+            extra1.target = QStringLiteral("alpha.exe");
+            extra1.runCount = 5;
+            const ql::LaunchItem addedExtra1 = store.addItem(extra1);
+
+            ql::LaunchItem extra2;
+            extra2.categoryId = devCat.id;
+            extra2.name = QStringLiteral("ZetaTool");
+            extra2.target = QStringLiteral("zeta.exe");
+            extra2.runCount = 12;
+            const ql::LaunchItem addedExtra2 = store.addItem(extra2);
+
+            QL_CHECK(store.moveItemBefore(addedExtra2.id, addedA.id, false));
+            QStringList devOrder;
+            for (const auto& it : store.snapshot().items) {
+                if (it.categoryId == devCat.id) devOrder.append(it.id);
+            }
+            QL_CHECK(devOrder.indexOf(addedExtra2.id) < devOrder.indexOf(addedA.id));
+
+            QL_CHECK(store.moveItemToEdge(addedExtra2.id, false, devCat.id));
+            devOrder.clear();
+            for (const auto& it : store.snapshot().items) {
+                if (it.categoryId == devCat.id) devOrder.append(it.id);
+            }
+            QL_CHECK(devOrder.last() == addedExtra2.id);
+
+            QL_CHECK(store.sortItems(devCat.id, QStringLiteral("usage")));
+            devOrder.clear();
+            for (const auto& it : store.snapshot().items) {
+                if (it.categoryId == devCat.id) devOrder.append(it.id);
+            }
+            QL_CHECK(devOrder.first() == addedExtra2.id);
+
+            QL_CHECK(store.sortItems(devCat.id, QStringLiteral("name")));
+            devOrder.clear();
+            for (const auto& it : store.snapshot().items) {
+                if (it.categoryId == devCat.id) devOrder.append(it.id);
+            }
+            QL_CHECK(devOrder.first() == addedExtra1.id);
+
+            QL_CHECK(store.moveCategoryBefore(workCat.id, devCat.id, false));
+            const auto catSnap = store.snapshot().categories;
+            QL_CHECK(catSnap.at(1).id == workCat.id && catSnap.at(2).id == devCat.id);
+        }
         ql::LaunchItem updated = addedA;
         updated.remark = QStringLiteral("已更新备注");
         QL_CHECK(store.updateItem(updated));
@@ -113,7 +161,7 @@ void testLauncherStore()
         ql::LauncherStore reloaded(tempDir.path());
         const ql::LauncherDatabase db2 = reloaded.loadOrInitialize();
         QL_CHECK(db2.categories.size() == 2);
-        QL_CHECK(db2.items.size() == 5);
+        QL_CHECK(db2.items.size() == 7);
         QL_CHECK(reloaded.deleteCategory(QStringLiteral("default"), true));
         QL_CHECK(reloaded.snapshot().categories.size() == 1);
         QL_CHECK(!reloaded.deleteCategory(reloaded.snapshot().categories.first().id, true));

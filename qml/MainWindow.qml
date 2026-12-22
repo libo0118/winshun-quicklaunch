@@ -28,6 +28,10 @@ ApplicationWindow {
     property bool ctrlHeld: false
     property string draggingItemId: ""
     property string draggingItemName: ""
+    property string draggingCategoryId: ""
+    property string draggingCategoryName: ""
+    property string pendingSelectItemId: ""
+    property bool itemDropTargetActive: false
     property string menuItemId: ""
     property string menuItemCatId: ""
     property string menuCatId: ""
@@ -218,7 +222,17 @@ ApplicationWindow {
 
     Connections {
         target: controller.itemModel
-        function onModelReset() { root.selectRow(0) }
+        function onModelReset() {
+            if (root.pendingSelectItemId.length > 0) {
+                const idx = controller.itemModel.indexOfId(root.pendingSelectItemId)
+                root.pendingSelectItemId = ""
+                if (idx >= 0) {
+                    root.selectRow(idx)
+                    return
+                }
+            }
+            root.selectRow(0)
+        }
     }
 
     component VectorGlyph: Canvas {
@@ -528,6 +542,32 @@ ApplicationWindow {
                 }
                 return
             }
+            if (!root.searchActive && (event.modifiers & Qt.ControlModifier)
+                && (event.key === Qt.Key_Down || event.key === Qt.Key_Up
+                    || event.key === Qt.Key_Right || event.key === Qt.Key_Left)) {
+                const moveId = controller.itemModel.idAt(root.currentRow)
+                if (moveId.length > 0) {
+                    event.accepted = true
+                    root.keyboardNavActive = true
+                    let delta = 0
+                    if (controller.viewMode === "grid") {
+                        if (event.key === Qt.Key_Left) delta = -1
+                        else if (event.key === Qt.Key_Right) delta = 1
+                        else if (event.key === Qt.Key_Up) delta = -root.gridCols
+                        else if (event.key === Qt.Key_Down) delta = root.gridCols
+                    } else {
+                        if (event.key === Qt.Key_Up) delta = -1
+                        else if (event.key === Qt.Key_Down) delta = 1
+                    }
+                    if (delta !== 0) {
+                        root.pendingSelectItemId = moveId
+                        if (!controller.moveItemOrder(moveId, delta)) {
+                            root.pendingSelectItemId = ""
+                        }
+                    }
+                }
+                return
+            }
             if (event.key === Qt.Key_Down) {
                 event.accepted = true
                 if (!root.searchActive) root.keyboardNavActive = true
@@ -818,19 +858,22 @@ ApplicationWindow {
                             model: controller.categoryModel
 
                             delegate: Item {
+                                id: catDelegateWrap
                                 width: categoryList.width
                                 height: 36
 
                                 readonly property bool isSelected: categoryId === controller.activeCategoryId
+                                property string catDropSide: ""
+                                opacity: root.draggingCategoryId === categoryId ? 0.42 : 1.0
 
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: theme.rounded ? 8 : 0
-                                    color: catDrop.containsDrag
+                                    color: (catDrop.containsDrag && root.draggingCategoryId.length === 0)
                                         ? theme.withAlpha(theme.accent, 0.22)
                                         : (isSelected ? theme.withAlpha(theme.accent, theme.dark ? 0.20 : 0.11)
                                             : (catMouse.containsMouse ? theme.hover : "transparent"))
-                                    border.width: catDrop.containsDrag ? 1 : 0
+                                    border.width: (catDrop.containsDrag && root.draggingCategoryId.length === 0) ? 1 : 0
                                     border.color: theme.accent
                                     Behavior on color { ColorAnimation { duration: 90 } }
 
@@ -871,15 +914,52 @@ ApplicationWindow {
                                     }
                                 }
 
+                                Rectangle {
+                                    visible: catDrop.containsDrag && root.draggingCategoryId.length > 0 && root.draggingCategoryId !== categoryId && catDelegateWrap.catDropSide.length > 0
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    y: catDelegateWrap.catDropSide === "bottom" ? parent.height - 2 : 0
+                                    height: 2.5
+                                    radius: 1.25
+                                    color: theme.accent
+                                    z: 5
+                                }
+
                                 DropArea {
                                     id: catDrop
                                     anchors.fill: parent
                                     onEntered: (drag) => {
-                                        drag.accepted = !isAll && (drag.hasUrls || root.draggingItemId.length > 0)
+                                        if (isAll) {
+                                            drag.accepted = false
+                                            catDelegateWrap.catDropSide = ""
+                                            return
+                                        }
+                                        if (root.draggingCategoryId.length > 0 && root.draggingCategoryId !== categoryId) {
+                                            drag.accepted = true
+                                            catDelegateWrap.catDropSide = (drag.y < height / 2) ? "top" : "bottom"
+                                        } else if (drag.hasUrls || root.draggingItemId.length > 0) {
+                                            drag.accepted = true
+                                            catDelegateWrap.catDropSide = ""
+                                        } else {
+                                            drag.accepted = false
+                                            catDelegateWrap.catDropSide = ""
+                                        }
                                     }
+                                    onPositionChanged: (drag) => {
+                                        if (drag.accepted && root.draggingCategoryId.length > 0 && root.draggingCategoryId !== categoryId) {
+                                            catDelegateWrap.catDropSide = (drag.y < height / 2) ? "top" : "bottom"
+                                        }
+                                    }
+                                    onExited: catDelegateWrap.catDropSide = ""
                                     onDropped: (drop) => {
+                                        const side = catDelegateWrap.catDropSide
+                                        catDelegateWrap.catDropSide = ""
                                         if (isAll) return
-                                        if (drop.hasUrls) {
+                                        if (root.draggingCategoryId.length > 0 && root.draggingCategoryId !== categoryId) {
+                                            controller.moveCategoryBefore(root.draggingCategoryId, categoryId, side === "bottom")
+                                        } else if (drop.hasUrls) {
                                             controller.addDroppedUrls(drop.urls, categoryId)
                                         } else if (root.draggingItemId.length > 0) {
                                             controller.moveItemToCategory(root.draggingItemId, categoryId)
@@ -892,14 +972,46 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                    property bool draggingNow: false
+                                    property real pressX: 0
+                                    property real pressY: 0
                                     onContainsMouseChanged: {
-                                        if (containsMouse && root.draggingItemId === "") root.scheduleHoverTip(catMouse, name + " (" + count + ")", 480)
+                                        if (containsMouse && root.draggingItemId === "" && root.draggingCategoryId === "") root.scheduleHoverTip(catMouse, name + " (" + count + ")", 480)
                                         else root.hideHoverTip(catMouse)
                                     }
-                                    onPressed: root.hideHoverTip(catMouse)
+                                    onPressed: (mouse) => {
+                                        root.hideHoverTip(catMouse)
+                                        pressX = mouse.x
+                                        pressY = mouse.y
+                                        draggingNow = false
+                                    }
+                                    onPositionChanged: (mouse) => {
+                                        if (isAll || !(pressedButtons & Qt.LeftButton)) return
+                                        if (!draggingNow && Math.hypot(mouse.x - pressX, mouse.y - pressY) > 8) {
+                                            draggingNow = true
+                                            root.draggingCategoryId = categoryId
+                                            root.draggingCategoryName = name
+                                            catDragProxy.Drag.active = true
+                                        }
+                                        if (draggingNow) {
+                                            const pt = mapToItem(keyRoot, mouse.x, mouse.y)
+                                            catDragProxy.x = pt.x - catDragProxy.width / 2
+                                            catDragProxy.y = pt.y - catDragProxy.height / 2
+                                        }
+                                    }
+                                    onReleased: {
+                                        if (draggingNow) {
+                                            catDragProxy.Drag.drop()
+                                            catDragProxy.Drag.active = false
+                                            root.draggingCategoryId = ""
+                                            root.draggingCategoryName = ""
+                                            draggingNow = false
+                                        }
+                                    }
                                     Component.onDestruction: root.hideHoverTip(catMouse)
 
                                     onClicked: (mouse) => {
+                                        if (draggingNow) return
                                         if (mouse.button === Qt.LeftButton) {
                                             controller.selectCategory(categoryId)
                                         } else if (mouse.button === Qt.RightButton && !isAll) {
@@ -1170,6 +1282,26 @@ ApplicationWindow {
                         model: controller.itemModel
                         onMovingChanged: if (moving) root.clearHoveredItem("")
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+
+                        DropArea {
+                            id: gridTailDrop
+                            anchors.fill: parent
+                            keys: ["ql-item"]
+                            z: -1
+                            enabled: !root.itemDropTargetActive
+                            onEntered: (drag) => {
+                                drag.accepted = root.draggingItemId.length > 0 && !root.itemDropTargetActive
+                            }
+                            onDropped: (drop) => {
+                                if (!root.itemDropTargetActive && root.draggingItemId.length > 0) {
+                                    root.pendingSelectItemId = root.draggingItemId
+                                    if (!controller.moveItemToEdge(root.draggingItemId, false)) {
+                                        root.pendingSelectItemId = ""
+                                    }
+                                }
+                            }
+                        }
+
                         delegate: Item {
                             id: gridCardWrap
                             width: gridView.cellWidth
@@ -1178,6 +1310,65 @@ ApplicationWindow {
                             readonly property bool isCurrent: index === root.currentRow
                             readonly property bool showFocus: root.keyboardNavActive && isCurrent
                             readonly property bool isHovered: root.hoveredItemId === itemId && root.draggingItemId === ""
+                            property string dropSide: ""
+                            opacity: root.draggingItemId === itemId ? 0.42 : 1.0
+
+                            DropArea {
+                                id: gridCardDrop
+                                anchors.fill: parent
+                                keys: ["ql-item"]
+                                z: 5
+                                onEntered: (drag) => {
+                                    if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        drag.accepted = true
+                                        root.itemDropTargetActive = true
+                                        gridCardWrap.dropSide = (drag.x < width / 2) ? "left" : "right"
+                                    } else {
+                                        drag.accepted = false
+                                        gridCardWrap.dropSide = ""
+                                    }
+                                }
+                                onPositionChanged: (drag) => {
+                                    if (drag.accepted && root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        gridCardWrap.dropSide = (drag.x < width / 2) ? "left" : "right"
+                                    }
+                                }
+                                onExited: {
+                                    gridCardWrap.dropSide = ""
+                                    root.itemDropTargetActive = false
+                                }
+                                onDropped: (drop) => {
+                                    const side = gridCardWrap.dropSide
+                                    gridCardWrap.dropSide = ""
+                                    root.itemDropTargetActive = false
+                                    if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        root.pendingSelectItemId = root.draggingItemId
+                                        if (!controller.moveItemBefore(root.draggingItemId, itemId, side === "right")) {
+                                            root.pendingSelectItemId = ""
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: gridCardDrop.containsDrag && root.draggingItemId.length > 0 && root.draggingItemId !== itemId && gridCardWrap.dropSide.length > 0
+                                x: gridCardWrap.dropSide === "right" ? parent.width - 3 : 0
+                                y: 6
+                                width: 3
+                                height: parent.height - 12
+                                radius: 1.5
+                                color: theme.accent
+                                z: 10
+
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    y: -2
+                                    width: 7
+                                    height: 7
+                                    radius: 3.5
+                                    color: theme.accent
+                                }
+                            }
 
                             Rectangle {
                                 id: cardBg
@@ -1367,6 +1558,26 @@ ApplicationWindow {
                         model: controller.itemModel
                         onMovingChanged: if (moving) root.clearHoveredItem("")
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
+
+                        DropArea {
+                            id: listTailDrop
+                            anchors.fill: parent
+                            keys: ["ql-item"]
+                            z: -1
+                            enabled: !root.itemDropTargetActive
+                            onEntered: (drag) => {
+                                drag.accepted = root.draggingItemId.length > 0 && !root.itemDropTargetActive
+                            }
+                            onDropped: (drop) => {
+                                if (!root.itemDropTargetActive && root.draggingItemId.length > 0) {
+                                    root.pendingSelectItemId = root.draggingItemId
+                                    if (!controller.moveItemToEdge(root.draggingItemId, false)) {
+                                        root.pendingSelectItemId = ""
+                                    }
+                                }
+                            }
+                        }
+
                         delegate: Item {
                             id: listRowWrap
                             width: listView.width
@@ -1375,6 +1586,58 @@ ApplicationWindow {
                             readonly property bool isCurrent: index === root.currentRow
                             readonly property bool showFocus: root.keyboardNavActive && isCurrent
                             readonly property bool isHovered: root.hoveredItemId === itemId && root.draggingItemId === ""
+                            property string dropSide: ""
+                            opacity: root.draggingItemId === itemId ? 0.42 : 1.0
+
+                            DropArea {
+                                id: listRowDrop
+                                anchors.fill: parent
+                                keys: ["ql-item"]
+                                z: 5
+                                onEntered: (drag) => {
+                                    if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        drag.accepted = true
+                                        root.itemDropTargetActive = true
+                                        listRowWrap.dropSide = (drag.y < height / 2) ? "top" : "bottom"
+                                    } else {
+                                        drag.accepted = false
+                                        listRowWrap.dropSide = ""
+                                    }
+                                }
+                                onPositionChanged: (drag) => {
+                                    if (drag.accepted && root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        listRowWrap.dropSide = (drag.y < height / 2) ? "top" : "bottom"
+                                    }
+                                }
+                                onExited: {
+                                    listRowWrap.dropSide = ""
+                                    root.itemDropTargetActive = false
+                                }
+                                onDropped: (drop) => {
+                                    const side = listRowWrap.dropSide
+                                    listRowWrap.dropSide = ""
+                                    root.itemDropTargetActive = false
+                                    if (root.draggingItemId.length > 0 && root.draggingItemId !== itemId) {
+                                        root.pendingSelectItemId = root.draggingItemId
+                                        if (!controller.moveItemBefore(root.draggingItemId, itemId, side === "bottom")) {
+                                            root.pendingSelectItemId = ""
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                visible: listRowDrop.containsDrag && root.draggingItemId.length > 0 && root.draggingItemId !== itemId && listRowWrap.dropSide.length > 0
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 6
+                                y: listRowWrap.dropSide === "bottom" ? parent.height - 2.5 : 0
+                                height: 2.5
+                                radius: 1.25
+                                color: theme.accent
+                                z: 10
+                            }
 
                             Rectangle {
                                 anchors.fill: parent
@@ -1642,8 +1905,9 @@ ApplicationWindow {
                     DropArea {
                         id: rightDrop
                         anchors.fill: parent
+                        enabled: !root.searchActive && root.draggingItemId.length === 0 && root.draggingCategoryId.length === 0
                         onEntered: (drag) => {
-                            drag.accepted = !root.searchActive && drag.hasUrls
+                            drag.accepted = !root.searchActive && drag.hasUrls && root.draggingItemId.length === 0 && root.draggingCategoryId.length === 0
                         }
                         onDropped: (drop) => {
                             if (!root.searchActive && drop.hasUrls) {
@@ -1707,7 +1971,7 @@ ApplicationWindow {
                     }
 
                     Text {
-                        text: "拖入添加 · 右键管理 · " + (controller.hotkeyKey.length > 0 ? controller.hotkeyKey : "Alt+1")
+                        text: "拖放排序 · 拖入分组 · 右键管理 · " + (controller.hotkeyKey.length > 0 ? controller.hotkeyKey : "Alt+1")
                         color: theme.faint
                         font.pixelSize: 11
                         verticalAlignment: Text.AlignVCenter
@@ -1841,6 +2105,30 @@ ApplicationWindow {
         MouseArea { z: 50; anchors.left: parent.left; anchors.bottom: parent.bottom; width: 7; height: 7; cursorShape: Qt.SizeBDiagCursor; onPressed: root.startSystemResize(Qt.LeftEdge | Qt.BottomEdge) }
         MouseArea { z: 50; anchors.right: parent.right; anchors.bottom: parent.bottom; width: 7; height: 7; cursorShape: Qt.SizeFDiagCursor; onPressed: root.startSystemResize(Qt.RightEdge | Qt.BottomEdge) }
 
+        Timer {
+            id: dragScrollTimer
+            interval: 25
+            repeat: true
+            running: root.draggingItemId.length > 0 && !root.searchActive
+            onTriggered: {
+                const view = controller.viewMode === "grid" ? gridView : listView
+                if (!view || !view.visible || view.contentHeight <= view.height) return
+                const pt = dragProxy.mapToItem(view, dragProxy.width / 2, dragProxy.height / 2)
+                if (pt.x < 0 || pt.x > view.width) return
+                const margin = 36
+                let step = 0
+                if (pt.y >= 0 && pt.y < margin) {
+                    step = -Math.max(4, Math.round((margin - pt.y) * 0.45))
+                } else if (pt.y > view.height - margin && pt.y <= view.height) {
+                    step = Math.max(4, Math.round((pt.y - (view.height - margin)) * 0.45))
+                }
+                if (step !== 0) {
+                    const maxY = Math.max(0, view.contentHeight - view.height)
+                    view.contentY = Math.max(0, Math.min(maxY, view.contentY + step))
+                }
+            }
+        }
+
         Rectangle {
             id: dragProxy
             visible: root.draggingItemId.length > 0
@@ -1857,6 +2145,30 @@ ApplicationWindow {
                 id: dragLabel
                 anchors.centerIn: parent
                 text: "移动: " + root.draggingItemName
+                color: theme.accentText
+                font.pixelSize: 12
+                elide: Text.ElideRight
+                width: parent.width - 14
+                horizontalAlignment: Text.AlignHCenter
+            }
+        }
+
+        Rectangle {
+            id: catDragProxy
+            visible: root.draggingCategoryId.length > 0
+            width: Math.min(168, catDragLabel.implicitWidth + 20)
+            height: 26
+            radius: Math.min(theme.controlRadius, 6)
+            color: theme.accentFill
+            z: 999
+            Drag.keys: ["ql-cat"]
+            Drag.hotSpot.x: width / 2
+            Drag.hotSpot.y: height / 2
+
+            Text {
+                id: catDragLabel
+                anchors.centerIn: parent
+                text: "排序分组: " + root.draggingCategoryName
                 color: theme.accentText
                 font.pixelSize: 12
                 elide: Text.ElideRight
@@ -1937,6 +2249,29 @@ ApplicationWindow {
             }
         }
         StyledMenuSeparator {}
+        Menu {
+            id: sortSubMenu
+            title: "排序当前列表"
+            width: 156
+            padding: 5
+            delegate: StyledMenuItem {}
+            background: Rectangle {
+                implicitWidth: 156
+                color: theme.menuBackground
+                radius: Math.min(theme.controlRadius, 8)
+                border.width: 1
+                border.color: theme.windowEdge
+            }
+            StyledMenuItem {
+                text: "按名称排序 (A-Z)"
+                onTriggered: controller.sortCurrentItems("name")
+            }
+            StyledMenuItem {
+                text: "按使用频率排序"
+                onTriggered: controller.sortCurrentItems("usage")
+            }
+        }
+        StyledMenuSeparator {}
         StyledMenuItem {
             text: "设置"
             shortcutText: "Ctrl+,"
@@ -1977,8 +2312,36 @@ ApplicationWindow {
                 border.color: theme.windowEdge
             }
         }
-        StyledMenuItem { text: "前移"; onTriggered: controller.moveItemOrder(root.menuItemId, -1) }
-        StyledMenuItem { text: "后移"; onTriggered: controller.moveItemOrder(root.menuItemId, 1) }
+        StyledMenuItem {
+            text: "移到最前"
+            onTriggered: {
+                root.pendingSelectItemId = root.menuItemId
+                if (!controller.moveItemToEdge(root.menuItemId, true)) root.pendingSelectItemId = ""
+            }
+        }
+        StyledMenuItem {
+            text: "前移"
+            shortcutText: controller.viewMode === "grid" ? "Ctrl+←" : "Ctrl+↑"
+            onTriggered: {
+                root.pendingSelectItemId = root.menuItemId
+                if (!controller.moveItemOrder(root.menuItemId, -1)) root.pendingSelectItemId = ""
+            }
+        }
+        StyledMenuItem {
+            text: "后移"
+            shortcutText: controller.viewMode === "grid" ? "Ctrl+→" : "Ctrl+↓"
+            onTriggered: {
+                root.pendingSelectItemId = root.menuItemId
+                if (!controller.moveItemOrder(root.menuItemId, 1)) root.pendingSelectItemId = ""
+            }
+        }
+        StyledMenuItem {
+            text: "移到最后"
+            onTriggered: {
+                root.pendingSelectItemId = root.menuItemId
+                if (!controller.moveItemToEdge(root.menuItemId, false)) root.pendingSelectItemId = ""
+            }
+        }
         StyledMenuSeparator {}
         StyledMenuItem { text: "删除"; onTriggered: controller.deleteItem(root.menuItemId) }
     }

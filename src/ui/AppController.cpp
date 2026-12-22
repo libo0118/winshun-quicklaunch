@@ -586,6 +586,14 @@ bool AppController::moveCategoryOrder(const QString& categoryId, int delta)
     return m_store->moveCategoryOrder(categoryId, delta);
 }
 
+bool AppController::moveCategoryBefore(const QString& categoryId, const QString& targetCategoryId, bool insertAfter)
+{
+    if (!m_store || categoryId == QLatin1String("__all__") || targetCategoryId == QLatin1String("__all__")) {
+        return false;
+    }
+    return m_store->moveCategoryBefore(categoryId, targetCategoryId, insertAfter);
+}
+
 QString AppController::resolveTargetCategoryForInsert(const QString& requestedCategoryId) const
 {
     const QString req = requestedCategoryId.trimmed();
@@ -835,7 +843,40 @@ bool AppController::moveItemToCategory(const QString& itemId, const QString& cat
 }
 bool AppController::moveItemOrder(const QString& itemId, int delta)
 {
-    return m_store ? m_store->moveItemOrder(itemId, delta) : false;
+    return m_store ? m_store->moveItemOrder(itemId, delta, m_activeCategoryId) : false;
+}
+
+bool AppController::moveItemBefore(const QString& itemId, const QString& targetItemId, bool insertAfter)
+{
+    return m_store ? m_store->moveItemBefore(itemId, targetItemId, insertAfter) : false;
+}
+
+bool AppController::moveItemToEdge(const QString& itemId, bool toFront)
+{
+    if (!m_store) {
+        return false;
+    }
+    const bool ok = m_store->moveItemToEdge(itemId, toFront, m_activeCategoryId);
+    if (ok) {
+        setStatus(toFront ? QStringLiteral("已移到最前") : QStringLiteral("已移到最后"), false);
+    }
+    return ok;
+}
+
+bool AppController::sortCurrentItems(const QString& sortBy)
+{
+    if (!m_store) {
+        return false;
+    }
+    const bool ok = m_store->sortItems(m_activeCategoryId, sortBy);
+    if (ok) {
+        setStatus(sortBy == QLatin1String("usage")
+            ? QStringLiteral("已按使用频率排序")
+            : QStringLiteral("已按名称排序"), false);
+    } else {
+        setStatus(QStringLiteral("当前列表无需重新排序"), false);
+    }
+    return ok;
 }
 
 int AppController::addDroppedUrls(const QList<QUrl>& urls, const QString& targetCategoryId)

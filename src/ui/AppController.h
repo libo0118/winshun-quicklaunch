@@ -111,6 +111,7 @@ public:
     Q_INVOKABLE bool renameCategory(const QString& categoryId, const QString& newName);
     Q_INVOKABLE bool deleteCategory(const QString& categoryId);
     Q_INVOKABLE bool moveCategoryOrder(const QString& categoryId, int delta);
+    Q_INVOKABLE bool moveCategoryBefore(const QString& categoryId, const QString& targetCategoryId, bool insertAfter = false);
 
     Q_INVOKABLE void launchItem(const QString& itemId, bool forceAdmin = false);
     Q_INVOKABLE void launchItemAt(int row, bool forceAdmin = false);
@@ -121,6 +122,9 @@ public:
     Q_INVOKABLE bool deleteItem(const QString& itemId);
     Q_INVOKABLE bool moveItemToCategory(const QString& itemId, const QString& categoryId);
     Q_INVOKABLE bool moveItemOrder(const QString& itemId, int delta);
+    Q_INVOKABLE bool moveItemBefore(const QString& itemId, const QString& targetItemId, bool insertAfter = false);
+    Q_INVOKABLE bool moveItemToEdge(const QString& itemId, bool toFront);
+    Q_INVOKABLE bool sortCurrentItems(const QString& sortBy);
     Q_INVOKABLE int addDroppedUrls(const QList<QUrl>& urls, const QString& targetCategoryId = QString());
 
     Q_INVOKABLE QString pickFile(const QString& title, const QString& filterName = QString(), const QString& filterPattern = QString());
